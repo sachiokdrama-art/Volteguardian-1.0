@@ -11,6 +11,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/setup-java@v4
         with:
@@ -476,6 +478,4 @@ jobs:
                   }
               }
 
-              override fun onResume() {
-                  super.onResume()
-                  
+              override fun onResume(
