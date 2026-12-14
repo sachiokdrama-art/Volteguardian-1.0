@@ -1,0 +1,481 @@
+name: Build VoltaGuard APK
+
+# Satu file ini membuat seluruh project VoltaGuard lalu membangun APK-nya.
+# Jalankan lewat tab Actions > Build VoltaGuard APK > Run workflow.
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Generate project files
+        run: |
+          mkdir -p vg
+          cat > vg/.gitignore <<'VG_EOF'
+          *.iml
+          .gradle/
+          /local.properties
+          /.idea/
+          .DS_Store
+          /build/
+          /captures/
+          .externalNativeBuild/
+          .cxx/
+          app/build/
+          *.apk
+          *.aab
+          *.jks
+          *.keystore
+          VG_EOF
+          mkdir -p vg/app
+          cat > vg/app/build.gradle.kts <<'VG_EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+          }
+
+          android {
+              namespace = "com.voltaguard.app"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "com.voltaguard.app"
+                  minSdk = 26
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                      proguardFiles(
+                          getDefaultProguardFile("proguard-android-optimize.txt"),
+                          "proguard-rules.pro"
+                      )
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+
+              buildFeatures {
+                  compose = true
+              }
+          }
+
+          dependencies {
+              implementation(platform("androidx.compose:compose-bom:2024.10.01"))
+              implementation("androidx.core:core-ktx:1.15.0")
+              implementation("androidx.activity:activity-compose:1.9.3")
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.foundation:foundation")
+              implementation("androidx.compose.material3:material3")
+          }
+          VG_EOF
+          mkdir -p vg/app
+          cat > vg/app/proguard-rules.pro <<'VG_EOF'
+          # Tidak ada aturan khusus yang dibutuhkan.
+          VG_EOF
+          mkdir -p vg/app/src/main
+          cat > vg/app/src/main/AndroidManifest.xml <<'VG_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+              <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+              <uses-permission android:name="android.permission.VIBRATE" />
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:label="@string/app_name"
+                  android:theme="@style/Theme.VoltaGuard">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTop">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".MonitorService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="battery_monitoring_and_alerts" />
+                  </service>
+
+                  <receiver
+                      android:name=".BootReceiver"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED" />
+                          <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                      </intent-filter>
+                  </receiver>
+
+              </application>
+          </manifest>
+          VG_EOF
+          mkdir -p vg/app/src/main/java/com/voltaguard/app
+          cat > vg/app/src/main/java/com/voltaguard/app/AlarmPlayer.kt <<'VG_EOF'
+          package com.voltaguard.app
+
+          import android.content.Context
+          import android.media.AudioAttributes
+          import android.media.Ringtone
+          import android.media.RingtoneManager
+          import android.os.Build
+
+          /** Memutar nada alarm berulang (loop di Android 9+), memakai volume alarm. */
+          class AlarmPlayer(private val ctx: Context) {
+              private var ringtone: Ringtone? = null
+
+              val isPlaying: Boolean get() = ringtone?.isPlaying == true
+
+              fun start() {
+                  if (isPlaying) return
+                  try {
+                      val uri = RingtoneManager.getActualDefaultRingtoneUri(ctx, RingtoneManager.TYPE_ALARM)
+                          ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                          ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                      val r = RingtoneManager.getRingtone(ctx, uri) ?: return
+                      r.audioAttributes = AudioAttributes.Builder()
+                          .setUsage(AudioAttributes.USAGE_ALARM)
+                          .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                          .build()
+                      if (Build.VERSION.SDK_INT >= 28) r.isLooping = true
+                      r.play()
+                      ringtone = r
+                  } catch (_: Exception) {
+                  }
+              }
+
+              fun stop() {
+                  try {
+                      ringtone?.stop()
+                  } catch (_: Exception) {
+                  }
+                  ringtone = null
+              }
+          }
+          VG_EOF
+          mkdir -p vg/app/src/main/java/com/voltaguard/app
+          cat > vg/app/src/main/java/com/voltaguard/app/BatteryReader.kt <<'VG_EOF'
+          package com.voltaguard.app
+
+          import android.content.Context
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.os.BatteryManager
+          import kotlin.math.abs
+          import kotlin.math.roundToInt
+
+          data class BatterySnapshot(
+              val level: Int,
+              val tempC: Float,
+              val voltageMv: Int,
+              val plugType: Int,
+              val status: Int,
+              val health: Int,
+              /** Charge counter dalam mAh, atau null jika perangkat tidak mendukung. */
+              val chargeCounterMah: Float?,
+              /** Arus saat ini dalam mA (nilai absolut), atau null jika tidak didukung. */
+              val currentMa: Int?
+          ) {
+              val plugged: Boolean get() = plugType != 0
+
+              val plugLabel: String
+                  get() = when {
+                      plugType and BatteryManager.BATTERY_PLUGGED_WIRELESS != 0 -> "Wireless"
+                      plugType and BatteryManager.BATTERY_PLUGGED_AC != 0 -> "Charger (AC)"
+                      plugType and BatteryManager.BATTERY_PLUGGED_USB != 0 -> "USB"
+                      plugType != 0 -> "Dock"
+                      else -> "Tidak terhubung"
+                  }
+
+              val statusLabel: String
+                  get() = when (status) {
+                      BatteryManager.BATTERY_STATUS_CHARGING -> "Mengisi"
+                      BatteryManager.BATTERY_STATUS_FULL -> "Penuh"
+                      BatteryManager.BATTERY_STATUS_DISCHARGING -> "Menggunakan baterai"
+                      BatteryManager.BATTERY_STATUS_NOT_CHARGING -> if (plugged) "Terhubung, tidak mengisi" else "Tidak mengisi"
+                      else -> if (plugged) "Terhubung" else "Menggunakan baterai"
+                  }
+
+              val healthLabel: String
+                  get() = when (health) {
+                      BatteryManager.BATTERY_HEALTH_GOOD -> "Baik"
+                      BatteryManager.BATTERY_HEALTH_OVERHEAT -> "Terlalu panas"
+                      BatteryManager.BATTERY_HEALTH_DEAD -> "Rusak"
+                      BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "Tegangan berlebih"
+                      BatteryManager.BATTERY_HEALTH_COLD -> "Terlalu dingin"
+                      BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE -> "Gagal (tidak spesifik)"
+                      else -> "Tidak diketahui"
+                  }
+
+              /** Estimasi kapasitas penuh (mAh) dari charge counter dan persen saat ini. */
+              val estimatedCapacityMah: Float?
+                  get() {
+                      val c = chargeCounterMah ?: return null
+                      if (level < 1 || c <= 0f) return null
+                      return c * 100f / level
+                  }
+          }
+
+          object BatteryReader {
+
+              /** Baca status baterai. Jika [intent] null, ambil dari broadcast sticky. */
+              fun read(context: Context, intent: Intent? = null): BatterySnapshot? {
+                  val i = intent
+                      ?: context.applicationContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                      ?: return null
+
+                  val rawLevel = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                  val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+                  if (rawLevel < 0) return null
+                  val level = (rawLevel * 100f / scale).roundToInt().coerceIn(0, 100)
+
+                  val tempC = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f
+
+                  var voltage = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)
+                  if (voltage in 1..99) voltage *= 1000 // sebagian perangkat melapor dalam volt
+
+                  val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+
+                  val counterRaw = bm?.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+                  val counterMah = if (counterRaw == null || counterRaw == Long.MIN_VALUE || counterRaw <= 0L) {
+                      null
+                  } else if (counterRaw > 20_000L) {
+                      counterRaw / 1000f // umumnya dalam uAh
+                  } else {
+                      counterRaw.toFloat() // beberapa perangkat sudah dalam mAh
+                  }
+
+                  val currentRaw = bm?.getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+                  val currentMa = if (currentRaw == null || currentRaw == Long.MIN_VALUE || currentRaw == 0L) {
+                      null
+                  } else {
+                      val a = abs(currentRaw)
+                      if (a > 20_000L) (a / 1000L).toInt() else a.toInt()
+                  }
+
+                  return BatterySnapshot(
+                      level = level,
+                      tempC = tempC,
+                      voltageMv = voltage,
+                      plugType = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0),
+                      status = i.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN),
+                      health = i.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN),
+                      chargeCounterMah = counterMah,
+                      currentMa = currentMa
+                  )
+              }
+          }
+          VG_EOF
+          mkdir -p vg/app/src/main/java/com/voltaguard/app
+          cat > vg/app/src/main/java/com/voltaguard/app/BootReceiver.kt <<'VG_EOF'
+          package com.voltaguard.app
+
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+
+          /** Menyalakan kembali pemantauan setelah hp restart atau aplikasi diperbarui. */
+          class BootReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  val a = intent.action
+                  if (a == Intent.ACTION_BOOT_COMPLETED || a == Intent.ACTION_MY_PACKAGE_REPLACED) {
+                      if (Prefs(context).monitorEnabled) {
+                          MonitorService.start(context)
+                      }
+                  }
+              }
+          }
+          VG_EOF
+          mkdir -p vg/app/src/main/java/com/voltaguard/app
+          cat > vg/app/src/main/java/com/voltaguard/app/HistoryRepo.kt <<'VG_EOF'
+          package com.voltaguard.app
+
+          import android.content.Context
+          import java.io.File
+
+          data class Sample(
+              val time: Long,
+              val level: Int,
+              val tempC: Float,
+              val voltageMv: Int,
+              val plugged: Boolean,
+              /** Estimasi kapasitas penuh saat sampel diambil, 0 jika tidak diketahui. */
+              val capacityMah: Float
+          )
+
+          data class ChargeSession(
+              val start: Long,
+              val end: Long,
+              val startLevel: Int,
+              val endLevel: Int,
+              val maxTempC: Float
+          )
+
+          /** Riwayat disimpan sebagai file CSV di penyimpanan internal aplikasi. */
+          class HistoryRepo(context: Context) {
+              private val dir: File = context.applicationContext.filesDir
+              private val samplesFile = File(dir, "samples.csv")
+              private val sessionsFile = File(dir, "sessions.csv")
+
+              companion object {
+                  private val lock = Any()
+                  private const val MAX_SAMPLES = 6000
+                  private const val MAX_SESSIONS = 200
+                  private const val APPROX_BYTES_PER_LINE = 60L
+              }
+
+              fun addSample(s: Sample) = synchronized(lock) {
+                  try {
+                      samplesFile.appendText(
+                          "${s.time},${s.level},${s.tempC},${s.voltageMv},${if (s.plugged) 1 else 0},${s.capacityMah}\n"
+                      )
+                      trim(samplesFile, MAX_SAMPLES)
+                  } catch (_: Exception) {
+                  }
+              }
+
+              fun addSession(s: ChargeSession) = synchronized(lock) {
+                  try {
+                      sessionsFile.appendText("${s.start},${s.end},${s.startLevel},${s.endLevel},${s.maxTempC}\n")
+                      trim(sessionsFile, MAX_SESSIONS)
+                  } catch (_: Exception) {
+                  }
+              }
+
+              fun readSamples(sinceMs: Long): List<Sample> = synchronized(lock) {
+                  if (!samplesFile.exists()) return emptyList()
+                  try {
+                      samplesFile.readLines().mapNotNull { line ->
+                          try {
+                              val p = line.split(",")
+                              if (p.size < 6) return@mapNotNull null
+                              val t = p[0].toLong()
+                              if (t < sinceMs) return@mapNotNull null
+                              Sample(t, p[1].toInt(), p[2].toFloat(), p[3].toInt(), p[4] == "1", p[5].toFloat())
+                          } catch (_: Exception) {
+                              null
+                          }
+                      }
+                  } catch (_: Exception) {
+                      emptyList()
+                  }
+              }
+
+              /** Sesi pengisian terbaru lebih dulu. */
+              fun readSessions(limit: Int): List<ChargeSession> = synchronized(lock) {
+                  if (!sessionsFile.exists()) return emptyList()
+                  try {
+                      sessionsFile.readLines().mapNotNull { line ->
+                          try {
+                              val p = line.split(",")
+                              if (p.size < 5) return@mapNotNull null
+                              ChargeSession(p[0].toLong(), p[1].toLong(), p[2].toInt(), p[3].toInt(), p[4].toFloat())
+                          } catch (_: Exception) {
+                              null
+                          }
+                      }.reversed().take(limit)
+                  } catch (_: Exception) {
+                      emptyList()
+                  }
+              }
+
+              fun clear() = synchronized(lock) {
+                  samplesFile.delete()
+                  sessionsFile.delete()
+                  Unit
+              }
+
+              /** Median dari estimasi kapasitas pada sampel dengan persen >= 40 supaya lebih akurat. */
+              fun estimateCapacityMah(samples: List<Sample>): Float? {
+                  val values = samples
+                      .filter { it.capacityMah > 0f && it.level >= 40 }
+                      .map { it.capacityMah }
+                      .sorted()
+                  if (values.size < 3) return null
+                  return values[values.size / 2]
+              }
+
+              private fun trim(file: File, keep: Int) {
+                  if (file.length() < keep * APPROX_BYTES_PER_LINE) return
+                  val lines = file.readLines()
+                  if (lines.size > keep) {
+                      file.writeText(lines.takeLast(keep).joinToString("\n", postfix = "\n"))
+                  }
+              }
+          }
+          VG_EOF
+          mkdir -p vg/app/src/main/java/com/voltaguard/app
+          cat > vg/app/src/main/java/com/voltaguard/app/MainActivity.kt <<'VG_EOF'
+          package com.voltaguard.app
+
+          import android.os.Build
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.activity.enableEdgeToEdge
+          import androidx.compose.foundation.isSystemInDarkTheme
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.darkColorScheme
+          import androidx.compose.material3.dynamicDarkColorScheme
+          import androidx.compose.material3.dynamicLightColorScheme
+          import androidx.compose.material3.lightColorScheme
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableIntStateOf
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.platform.LocalContext
+
+          class MainActivity : ComponentActivity() {
+
+              private var resumeTick by mutableIntStateOf(0)
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  enableEdgeToEdge()
+                  setContent {
+                      VoltaGuardTheme {
+                          VoltaGuardApp(resumeTick)
+                      }
+                  }
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  
